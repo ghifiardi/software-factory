@@ -22,6 +22,8 @@ on:
         required: false   # inference.provider: claude-subscription
       GATEWAY_KEY:
         required: false   # inference.provider: gateway
+      ZAI_API_KEY:
+        required: false   # explicit GLM Coding Plan provider
 
 permissions: {}
 
@@ -72,6 +74,7 @@ jobs:
           FACTORY_HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
           FACTORY_HAS_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           FACTORY_HAS_GATEWAY_KEY: ${{ secrets.GATEWAY_KEY != '' }}
+          FACTORY_HAS_ZAI_API_KEY: ${{ secrets.ZAI_API_KEY != '' }}
         run: python scripts/factory.py check-inference
 
       # Headless session: when the agent ends its turn the run is over, so it must never
@@ -87,10 +90,10 @@ jobs:
       # inference.provider = gateway: a local shim fixes the request shape for the gateway
       # and adds GATEWAY_KEY, which only this step and the shim process see.
       - name: Start the gateway shim
-        if: steps.pending.outputs.count != '0' && steps.cfg.outputs.provider == 'gateway'
+        if: steps.pending.outputs.count != '0' && (steps.cfg.outputs.provider == 'gateway' || steps.cfg.outputs.provider == 'zai-coding')
         env:
           GATEWAY_URL: ${{ steps.cfg.outputs.gateway_url }}
-          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          GATEWAY_KEY: ${{ steps.cfg.outputs.provider == 'zai-coding' && secrets.ZAI_API_KEY || steps.cfg.outputs.provider == 'gateway' && secrets.GATEWAY_KEY || '' }}
           AGENT_MODEL: ${{ steps.cfg.outputs.model }}
         run: |
           cp scripts/gateway_shim.py "$RUNNER_TEMP/gateway_shim.py"   # copy before the agent can touch the tree
@@ -107,7 +110,7 @@ jobs:
         if: steps.pending.outputs.count != '0'
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ steps.cfg.outputs.provider == 'anthropic-api' && secrets.ANTHROPIC_API_KEY || steps.cfg.outputs.provider == 'gateway' && 'gateway-shim' || '' }}
+          anthropic_api_key: ${{ steps.cfg.outputs.provider == 'anthropic-api' && secrets.ANTHROPIC_API_KEY || steps.cfg.outputs.provider == 'gateway' && 'gateway-shim' || steps.cfg.outputs.provider == 'zai-coding' && 'gateway-shim' || '' }}
           claude_code_oauth_token: ${{ steps.cfg.outputs.provider == 'claude-subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ github.token }}
           prompt: ${{ steps.cfg.outputs.prompt }}

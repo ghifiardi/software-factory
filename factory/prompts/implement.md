@@ -31,6 +31,7 @@ by commenting on the issue (see "If you get stuck"). Ending any other way loses 
 8. Comment on the issue with the PR link.
 
 ## Never
+- Change files outside this repository's allowed scope: {{allowed_paths}}
 - Touch these protected paths (the PR will be auto-closed): {{protected_paths}}
 - Change more than {{max_files_changed}} files.
 - Disable, skip or weaken existing tests or lint rules.

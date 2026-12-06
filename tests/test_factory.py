@@ -507,7 +507,17 @@ def test_agent_steps_pick_the_credential_from_the_provider(workflow):
             if "GITHUB_ENV" in st.get("run", ""):
                 written = st["run"].split("GITHUB_ENV")[0]
                 assert "GATEWAY_KEY" not in written.split("{", 1)[-1] if "{" in written else True
-    assert text.count("secrets.GATEWAY_KEY }}") == 1
+    for secret in ("GATEWAY_KEY", "ZAI_API_KEY"):
+        uses = []
+        for job in wf["jobs"].values():
+            assert secret not in json.dumps(job.get("env", {}))
+            for st in job.get("steps", []):
+                for k, v in (st.get("env") or {}).items():
+                    if f"secrets.{secret}" in str(v) and "!= ''" not in str(v):
+                        uses.append((st.get("name"), k))
+        assert uses == [("Start the gateway shim", "GATEWAY_KEY")]
+    assert "== 'zai-coding' && secrets.ZAI_API_KEY" in text
+    assert "== 'zai-coding' && 'gateway-shim'" in w["anthropic_api_key"]
 
 
 # ───────── gateway shim ─────────

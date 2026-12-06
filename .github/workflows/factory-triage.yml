@@ -13,6 +13,10 @@ on:
       factory_ref:
         type: string
         default: main
+      inference_profile:
+        description: Explicit approved model profile; empty preserves the factory default
+        type: string
+        default: ""
       data_repo:
         description: Private repo whose factory-data branch holds session records (owner/name)
         type: string
@@ -24,6 +28,8 @@ on:
         required: false   # inference.provider: claude-subscription
       GATEWAY_KEY:
         required: false   # inference.provider: gateway
+      ZAI_API_KEY:
+        required: false   # explicit GLM Coding Plan profile
       FACTORY_TOKEN:
         required: true
       FACTORY_LOG_KEY:
@@ -38,6 +44,7 @@ jobs:
     permissions:
       contents: read
     env:
+      INFERENCE_PROFILE: ${{ inputs.inference_profile }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.issue.number }}
     outputs:
@@ -95,10 +102,11 @@ jobs:
           FACTORY_HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
           FACTORY_HAS_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           FACTORY_HAS_GATEWAY_KEY: ${{ secrets.GATEWAY_KEY != '' }}
+          FACTORY_HAS_ZAI_API_KEY: ${{ secrets.ZAI_API_KEY != '' }}
         run: |
           if python .factory/scripts/factory.py check-access --repo "$REPO" --author-association "$ASSOC" --stage triage \
              && python .factory/scripts/factory.py check-budget --data-dir .factory-data \
-             && python .factory/scripts/factory.py check-inference; then
+             && python .factory/scripts/factory.py check-inference --repo "$REPO" --profile "$INFERENCE_PROFILE"; then
             echo "allowed=true" >> "$GITHUB_OUTPUT"
           else
             echo "allowed=false" >> "$GITHUB_OUTPUT"
@@ -110,7 +118,7 @@ jobs:
           BASE: ${{ github.event.repository.default_branch }}
         run: >
           python .factory/scripts/factory.py render --workflow triage
-          --var "repo=$REPO" --var "issue_number=$ISSUE" --var "base_branch=$BASE"
+          --var "repo=$REPO" --var "issue_number=$ISSUE" --var "base_branch=$BASE" --var "inference_profile=$INFERENCE_PROFILE"
 
   agent:
     needs: prepare
@@ -139,10 +147,10 @@ jobs:
       # inference.provider = gateway: a local shim fixes the request shape for the gateway
       # and adds GATEWAY_KEY, which only this step and the shim process see.
       - name: Start the gateway shim
-        if: needs.prepare.outputs.provider == 'gateway'
+        if: needs.prepare.outputs.provider == 'gateway' || needs.prepare.outputs.provider == 'zai-coding'
         env:
           GATEWAY_URL: ${{ needs.prepare.outputs.gateway_url }}
-          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          GATEWAY_KEY: ${{ needs.prepare.outputs.provider == 'zai-coding' && secrets.ZAI_API_KEY || needs.prepare.outputs.provider == 'gateway' && secrets.GATEWAY_KEY || '' }}
           AGENT_MODEL: ${{ needs.prepare.outputs.model }}
           SHIM_B64: ${{ needs.prepare.outputs.shim }}
         run: |
@@ -159,7 +167,7 @@ jobs:
       - id: agent
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ needs.prepare.outputs.provider == 'anthropic-api' && secrets.ANTHROPIC_API_KEY || needs.prepare.outputs.provider == 'gateway' && 'gateway-shim' || '' }}
+          anthropic_api_key: ${{ needs.prepare.outputs.provider == 'anthropic-api' && secrets.ANTHROPIC_API_KEY || needs.prepare.outputs.provider == 'gateway' && 'gateway-shim' || needs.prepare.outputs.provider == 'zai-coding' && 'gateway-shim' || '' }}
           claude_code_oauth_token: ${{ needs.prepare.outputs.provider == 'claude-subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ github.token }}
           prompt: ${{ needs.prepare.outputs.prompt }}

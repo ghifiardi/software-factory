@@ -28,6 +28,7 @@ repos:
       python: "3.14"
       node: "22.17.0"
       setup: ""
+      inference_profiles: [claude, glm-5.4, glm-5.3-flash]
       checks:
         - "node --check agent_service/node/main.mjs"
       # The four macOS process/launchd tests run in the product macOS CI job.
@@ -146,6 +147,16 @@ trust:
 #   anthropic-api        pay-per-call API key. Secret ANTHROPIC_API_KEY.
 inference:
   provider: claude-subscription
+  # Explicit per-task choices. Existing repositories keep the global default.
+  profiles:
+    claude:
+      provider: claude-subscription
+    glm-5.4:
+      provider: zai-coding
+      model: glm-5.4
+    glm-5.3-flash:
+      provider: zai-coding
+      model: glm-5.3-flash
   gateway:
     url: https://openai2.ina17.com/anthropic
     model: ollama/gpt-oss:120b     # every stage; override per stage with workflows.<stage>.gateway_model

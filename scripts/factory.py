@@ -49,18 +49,41 @@ PROVIDER_SECRETS = {
     "claude-subscription": "CLAUDE_CODE_OAUTH_TOKEN",   # `claude setup-token`; uses your Pro/Max plan
     "anthropic-api": "ANTHROPIC_API_KEY",               # pay-per-call API key
     "gateway": "GATEWAY_KEY",                           # your own Anthropic-compatible gateway (via gateway_shim.py)
+    "zai-coding": "ZAI_API_KEY",                        # direct GLM Coding Plan, not general API balance
 }
+ZAI_CODING_URL = "https://api.z.ai/api/anthropic"
+ZAI_CODING_MODELS = {"glm-5.4", "glm-5.3-flash"}
 
 
-def inference(cfg: dict) -> dict:
+def inference(cfg: dict, profile: str = "", repo: str = "") -> dict:
     inf = cfg.get("inference") or {}
-    return {"provider": inf.get("provider", "anthropic-api"), "gateway": inf.get("gateway") or {}}
+    selected = {}
+    if profile:
+        profiles = inf.get("profiles") or {}
+        if profile not in profiles:
+            raise ValueError(f"unknown inference profile {profile!r}")
+        if profile not in repo_settings(cfg, repo).get("inference_profiles", []):
+            raise ValueError(f"inference profile {profile!r} is not enabled for {repo!r}")
+        selected = profiles[profile]
+    provider = selected.get("provider", inf.get("provider", "anthropic-api"))
+    model = selected.get("model", "") if profile else inf.get("model", "")
+    gateway = inf.get("gateway") or {}
+    if provider == "zai-coding":
+        if model not in ZAI_CODING_MODELS:
+            raise ValueError("zai-coding requires an explicitly supported GLM model")
+        gateway = {"url": ZAI_CODING_URL, "model": model}
+    return {"provider": provider, "gateway": gateway, "model": model if selected or provider == "zai-coding" else ""}
 
 
-def stage_model(cfg: dict, stage_name: str) -> str:
+def stage_model(cfg: dict, stage_name: str, profile: str = "", repo: str = "") -> str:
     """Model id for a stage under the active provider."""
     stage = cfg["workflows"][stage_name]
-    inf = inference(cfg)
+    inf = inference(cfg, profile, repo)
+    if inf["model"]:
+        # Z.AI documents this context alias for GLM-5.4 in Claude Code.
+        if inf["provider"] == "zai-coding" and inf["model"] == "glm-5.4":
+            return "glm-5.4[1m]"
+        return inf["model"]
     if inf["provider"] == "gateway":
         return stage.get("gateway_model") or inf["gateway"].get("model", "")
     return stage.get("model", cfg["defaults"]["model"])
@@ -181,7 +204,11 @@ def cmd_validate(a) -> int:
             errs.append(f"{stage}: unrestricted Bash is not allowed; scope it e.g. Bash(git:*)")
         if stage in ("evaluate", "improve") and "Bash" in tools:
             errs.append(f"{stage}: must not have shell access; it only edits files and a later job publishes them")
-    inf = inference(cfg)
+    try:
+        inf = inference(cfg)
+    except ValueError as e:
+        errs.append(str(e))
+        inf = {"provider": "invalid", "gateway": {}}
     if inf["provider"] not in PROVIDER_SECRETS:
         errs.append(f"inference.provider must be one of {sorted(PROVIDER_SECRETS)}, got {inf['provider']!r}")
     if inf["provider"] == "gateway":
@@ -190,6 +217,22 @@ def cmd_validate(a) -> int:
             errs.append("inference.gateway.url must be an https:// URL (the key travels to it)")
         if not inf["gateway"].get("model"):
             errs.append("inference.gateway.model is required when provider is gateway")
+    profiles = (cfg.get("inference") or {}).get("profiles", {})
+    if not isinstance(profiles, dict):
+        errs.append("inference.profiles must be a mapping")
+        profiles = {}
+    for name, profile in profiles.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}", name):
+            errs.append(f"invalid inference profile name: {name!r}")
+        if not isinstance(profile, dict) or set(profile) - {"provider", "model"}:
+            errs.append(f"inference.profiles.{name}: only provider and model are supported")
+            continue
+        if profile.get("provider") not in ("claude-subscription", "zai-coding"):
+            errs.append(f"inference.profiles.{name}: unsupported profile provider")
+        if profile.get("provider") == "zai-coding" and profile.get("model") not in ZAI_CODING_MODELS:
+            errs.append(f"inference.profiles.{name}: unsupported GLM Coding Plan model")
+        if "model" in profile and not re.fullmatch(r"[A-Za-z0-9._:/@-]+", str(profile["model"])):
+            errs.append(f"inference.profiles.{name}: invalid model id")
     for name, st in wf.items():
         for key in ("model", "gateway_model"):
             if key in st and not re.fullmatch(r"[A-Za-z0-9._:/@-]+", str(st[key])):
@@ -210,7 +253,11 @@ def cmd_validate(a) -> int:
     for repo, rs in (cfg.get("repos", {}).get("settings") or {}).items():
         if not any(fnmatch.fnmatch(repo, pat) for pat in allow):
             errs.append(f"repos.settings.{repo}: not in repos.allow")
-        unknown = set(rs) - {"python", "node", "setup", "env", "checks", "extra_tools", "protected_paths", "allowed_paths"}
+        unknown = set(rs) - {"python", "node", "setup", "env", "checks", "extra_tools", "protected_paths", "allowed_paths", "inference_profiles"}
+        if "inference_profiles" in rs:
+            selected = rs["inference_profiles"]
+            if not isinstance(selected, list) or not selected or not all(isinstance(x, str) and x in profiles for x in selected):
+                errs.append(f"repos.settings.{repo}.inference_profiles: must name declared profiles")
         pp = rs.get("protected_paths", [])
         if not isinstance(pp, list) or not all(isinstance(x, str) and x.strip() for x in pp):
             errs.append(f"repos.settings.{repo}.protected_paths: must be a list of glob strings")
@@ -293,8 +340,14 @@ def cmd_render(a) -> int:
     extra = dict(v.split("=", 1) for v in (a.var or []))
     extra.setdefault("date", dt.date.today().isoformat())
     prompt_text = render_template((ROOT / "factory" / stage["prompt"]).read_text(encoding="utf-8"), build_context(cfg, extra))
-    model = stage_model(cfg, a.workflow)
-    inf = inference(cfg)
+    try:
+        profile = extra.get("inference_profile", "")
+        repo = extra.get("repo", "")
+        model = stage_model(cfg, a.workflow, profile, repo)
+        inf = inference(cfg, profile, repo)
+    except ValueError as e:
+        print(f"DENY: {e}")
+        return 1
     turns = min(int(stage.get("max_turns", cfg["defaults"]["max_turns"])), int(cfg["budget"]["per_session_max_turns"]) if a.workflow == "implement" else 10**6)
     tools = stage["allowed_tools"]
     rs = repo_settings(cfg, extra.get("repo", ""))
@@ -302,10 +355,11 @@ def cmd_render(a) -> int:
         tools = f"{tools},{rs['extra_tools']}"
     # Headless run: ending a turn ends the session, so nothing may wait in the background.
     # Workflows also set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 (removes run_in_background).
-    claude_args = f'--model {model}\n--max-turns {turns}\n--allowedTools "{tools}"\n--disallowedTools "{HEADLESS_DISALLOWED}"'
+    model_arg = f'"{model}"' if inf["provider"] == "zai-coding" else model
+    claude_args = f'--model {model_arg}\n--max-turns {turns}\n--allowedTools "{tools}"\n--disallowedTools "{HEADLESS_DISALLOWED}"'
     gh_output(prompt=prompt_text, model=model, max_turns=turns, claude_args=claude_args,
               provider=inf["provider"],
-              gateway_url=inf["gateway"].get("url", "") if inf["provider"] == "gateway" else "",
+              gateway_url=inf["gateway"].get("url", "") if inf["provider"] in ("gateway", "zai-coding") else "",
               allowed_tools=tools, timeout_s=int(cfg["defaults"].get("timeout_minutes", 45)) * 60,
               timeout_minutes=cfg["defaults"].get("timeout_minutes", 45),
               python_version=rs.get("python", ""), node_version=rs.get("node", ""),
@@ -341,7 +395,11 @@ def cmd_check_inference(a) -> int:
     """Fail clearly when the active provider's secret is missing. Workflows pass
     FACTORY_HAS_<SECRET>=true|false (never the secret itself)."""
     cfg = load_config(a.config)
-    provider = inference(cfg)["provider"]
+    try:
+        provider = inference(cfg, a.profile, a.repo or os.environ.get("REPO", ""))["provider"]
+    except ValueError as e:
+        print(f"DENY: {e}")
+        return 1
     secret = PROVIDER_SECRETS.get(provider)
     if secret is None:
         print(f"DENY: unknown inference.provider {provider!r}"); return 1
@@ -733,7 +791,9 @@ def main(argv=None) -> int:
     c = sp.add_parser("check-access"); c.add_argument("--repo", required=True); c.add_argument("--author-association")
     c.add_argument("--stage", choices=["triage", "implement"], help="which trust list to apply (default: implement)")
     c = sp.add_parser("check-budget"); c.add_argument("--data-dir", required=True)
-    sp.add_parser("check-inference")
+    c = sp.add_parser("check-inference")
+    c.add_argument("--profile", default="")
+    c.add_argument("--repo", default="")
     c = sp.add_parser("check-paths"); c.add_argument("--base"); c.add_argument("--head"); c.add_argument("--repo-dir", default=".")
     c.add_argument("--files", help="comma-separated list instead of git diff (tests/local use)")
     c.add_argument("--files-from", help="NUL-separated file list, e.g. from `git apply --numstat -z`")

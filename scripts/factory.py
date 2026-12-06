@@ -210,10 +210,16 @@ def cmd_validate(a) -> int:
     for repo, rs in (cfg.get("repos", {}).get("settings") or {}).items():
         if not any(fnmatch.fnmatch(repo, pat) for pat in allow):
             errs.append(f"repos.settings.{repo}: not in repos.allow")
-        unknown = set(rs) - {"python", "node", "setup", "env", "checks", "extra_tools", "protected_paths"}
+        unknown = set(rs) - {"python", "node", "setup", "env", "checks", "extra_tools", "protected_paths", "allowed_paths"}
         pp = rs.get("protected_paths", [])
         if not isinstance(pp, list) or not all(isinstance(x, str) and x.strip() for x in pp):
             errs.append(f"repos.settings.{repo}.protected_paths: must be a list of glob strings")
+        if "allowed_paths" in rs:
+            ap = rs["allowed_paths"]
+            if not isinstance(ap, list) or not ap or not all(
+                isinstance(x, str) and x.strip() and canonical_repo_path(x) for x in ap
+            ):
+                errs.append(f"repos.settings.{repo}.allowed_paths: must be a nonempty list of canonical relative globs")
         if unknown:
             errs.append(f"repos.settings.{repo}: unknown keys {sorted(unknown)}")
         et = rs.get("extra_tools", "")
@@ -260,6 +266,7 @@ def build_context(cfg: dict, extra: dict) -> dict:
         "org": cfg.get("org"),
         "labels": cfg.get("labels", {}),
         "protected_paths": protected_for(cfg, extra.get("repo", "")),
+        "allowed_paths": repo_settings(cfg, extra.get("repo", "")).get("allowed_paths", ["all non-protected repository paths"]),
         "max_files_changed": cfg.get("policies", {}).get("max_files_changed", 25),
         "writable_paths": cfg.get("workflows", {}).get("improve", {}).get("writable_paths", []),
         "checks": "   - the project's test command (see README / CI)",
@@ -273,6 +280,11 @@ def build_context(cfg: dict, extra: dict) -> dict:
 
 def repo_settings(cfg: dict, repo: str) -> dict:
     return (cfg.get("repos", {}).get("settings") or {}).get(repo) or {}
+
+
+def canonical_repo_path(path: str) -> bool:
+    """Git paths and scope globs use relative POSIX components, without traversal."""
+    return bool(path) and "\\" not in path and not any(p in ("", ".", "..") for p in path.split("/"))
 
 
 def cmd_render(a) -> int:
@@ -409,6 +421,10 @@ def cmd_check_paths(a) -> int:
         repo = a.repo or os.environ.get("REPO", "")
         protected = protected_for(cfg, repo) if not a.allowlist else []
         problems = evaluate_paths(files, protected, pol.get("max_files_changed", 25))
+        if not a.allowlist and "allowed_paths" in repo_settings(cfg, repo):
+            allow = repo_settings(cfg, repo)["allowed_paths"]
+            problems += [f"outside repos.settings.{repo}.allowed_paths: {f!r}" for f in files
+                         if not canonical_repo_path(f) or not any(glob_match(f, p) for p in allow)]
         if a.allowlist:  # inverse mode for the improve stage
             allow = cfg["workflows"]["improve"]["writable_paths"]
             problems += [f"outside improve.writable_paths: {f!r}" for f in files

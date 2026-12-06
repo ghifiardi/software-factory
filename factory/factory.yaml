@@ -17,12 +17,37 @@ repos:
     - ghifiardi/AI-Deception-Lab
     - ghifiardi/ai-driven-soc
     - ghifiardi/gatra_world_monitor
+    - ghifiardi/tantular-distillation
   # deny wins over allow
   deny: []
 
   # How to prepare each repo before the agent starts, and how the agent checks
   # its work. Runs in the agent job from THIS file (reviewed), never from the issue.
   settings:
+    ghifiardi/tantular-distillation:
+      python: "3.14"
+      node: "22.17.0"
+      setup: ""
+      checks:
+        - "node --check agent_service/node/main.mjs"
+        - "node --test --test-concurrency=1 agent_service/tests/*.test.mjs"
+      extra_tools: "Bash(node --test:*),Bash(node --check:*)"
+      allowed_paths:
+        - "agent_service/app.py"
+        - "agent_service/README.md"
+        - "agent_service/node/**"
+        - "agent_service/tests/**"
+        - "agent_service/tools/**"
+      protected_paths:
+        - "agent_service/evidence/**"
+        - "agent_service/archives/**"
+        - "agent_service/.claude-*/**"
+        - "agent_service/ops/**"
+        - "agent_service/integrations/**"
+        - "agent_service/voice-models/**"
+        - "agent_service/Engineering-*/**"
+        - "agent_service/tests/fixtures/**"
+        - "Landing Page Tantular/**"
     ghifiardi/tantular-cyber:
       python: "3.12"
       setup: "python -m pip install --upgrade pip && python -m pip install -e '.[dev,semgrep]'"
